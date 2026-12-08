@@ -73,7 +73,7 @@ fn spawn_glm(env: &Env, args: &[&str]) -> (RawFd, libc::pid_t) {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 std::ptr::null_mut()
             ),
             0
@@ -92,7 +92,7 @@ fn spawn_glm(env: &Env, args: &[&str]) -> (RawFd, libc::pid_t) {
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
             libc::setsid();
-            libc::ioctl(slave, libc::TIOCSCTTY, 0);
+            libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
             libc::dup2(slave, libc::STDIN_FILENO);
             libc::dup2(slave, libc::STDOUT_FILENO);
             libc::dup2(slave, libc::STDERR_FILENO);

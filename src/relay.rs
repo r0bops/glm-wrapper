@@ -217,10 +217,10 @@ pub fn is_interactive(args: &[String]) -> bool {
 mod imp {
     use super::{ctrl_c_backgrounds, keep_alive_enabled, HintRewriter};
     use crate::registry::{self, SessionEntry};
-    use anyhow::{bail, Result};
+    use anyhow::{bail, Context, Result};
     use std::ffi::CString;
-    use std::io::{Read, Write};
-    use std::os::unix::io::AsRawFd;
+    use std::io::{self, Read, Write};
+    use std::os::unix::io::{AsRawFd, RawFd};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Instant;
 
@@ -266,6 +266,14 @@ mod imp {
         let keep_alive = keep_alive_enabled();
         let glm_pid = std::process::id();
 
+        // CLOEXEC lets the parent distinguish a successful exec (EOF)
+        // from failure (four bytes containing errno).
+        let (exec_read, exec_write) = io::pipe().context("create exec pipe")?;
+        // Nonblocking self-pipe for SIGWINCH and forwarded signals.
+        let (signal_read, signal_write) = io::pipe().context("create signal pipe")?;
+        set_nonblocking(signal_read.as_raw_fd()).context("set signal pipe reader nonblocking")?;
+        set_nonblocking(signal_write.as_raw_fd()).context("set signal pipe writer nonblocking")?;
+
         unsafe {
             let mut master: libc::c_int = -1;
             let mut slave: libc::c_int = -1;
@@ -273,7 +281,7 @@ mod imp {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 std::ptr::null_mut(),
             ) != 0
             {
@@ -285,28 +293,16 @@ mod imp {
             }
             apply_winsz(master, current_winsz(libc::STDIN_FILENO));
 
-            // CLOEXEC pipe so the parent learns whether the child's exec
-            // worked: EOF = exec succeeded, 4 bytes = errno.
-            let mut execp: [libc::c_int; 2] = [-1; 2];
-            if libc::pipe2(execp.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
-                bail!("pipe2 failed: {}", std::io::Error::last_os_error());
-            }
-            // Self-pipe for signal handlers (SIGWINCH + forwarded signals).
-            let mut sigp: [libc::c_int; 2] = [-1; 2];
-            if libc::pipe2(sigp.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
-                bail!("pipe2 failed: {}", std::io::Error::last_os_error());
-            }
-
             let pid = libc::fork();
             if pid < 0 {
                 bail!("fork failed: {}", std::io::Error::last_os_error());
             }
             if pid == 0 {
-                libc::close(execp[0]);
-                libc::close(sigp[0]);
-                libc::close(sigp[1]);
+                drop(exec_read);
+                drop(signal_read);
+                drop(signal_write);
                 libc::setsid();
-                libc::ioctl(slave, libc::TIOCSCTTY, 0);
+                libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
                 libc::dup2(slave, libc::STDIN_FILENO);
                 libc::dup2(slave, libc::STDOUT_FILENO);
                 libc::dup2(slave, libc::STDERR_FILENO);
@@ -323,14 +319,18 @@ mod imp {
                 // exec failed: tell the parent which errno, then die.
                 let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
                 let bytes = errno.to_le_bytes();
-                let _ = libc::write(execp[1], bytes.as_ptr().cast(), bytes.len());
+                let _ = libc::write(exec_write.as_raw_fd(), bytes.as_ptr().cast(), bytes.len());
                 libc::exit(127);
             }
 
-            libc::close(execp[1]);
+            drop(exec_write);
             let mut errbuf = [0u8; 4];
-            let n = libc::read(execp[0], errbuf.as_mut_ptr().cast(), errbuf.len());
-            libc::close(execp[0]);
+            let n = libc::read(
+                exec_read.as_raw_fd(),
+                errbuf.as_mut_ptr().cast(),
+                errbuf.len(),
+            );
+            drop(exec_read);
             libc::close(slave);
             if n == 4 {
                 libc::close(master);
@@ -365,22 +365,26 @@ mod imp {
                 Err(_) => None,
             };
 
-            install_signal_handlers(sigp[1]);
-
             // Non-blocking master: output is poll-driven, and keystroke
             // writes that would block (child busy streaming) wait in
             // `pending` instead of stalling the whole relay.
-            let flags = libc::fcntl(master, libc::F_GETFL, 0);
-            if flags < 0 || libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) != 0 {
-                bail!("fcntl master: {}", std::io::Error::last_os_error());
-            }
+            set_nonblocking(master).context("set PTY master nonblocking")?;
+            install_signal_handlers(signal_write.as_raw_fd());
 
             // Raw the outer terminal for the duration of the relay.
             let mut raw = outer;
             libc::cfmakeraw(&mut raw);
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &raw);
 
-            let code = relay_loop(pid, master, sigp[0], glm_pid, keep_alive, listener, outer);
+            let code = relay_loop(
+                pid,
+                master,
+                signal_read.as_raw_fd(),
+                glm_pid,
+                keep_alive,
+                listener,
+                outer,
+            );
 
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &outer);
             libc::close(master);
@@ -388,6 +392,16 @@ mod imp {
             let _ = std::fs::remove_file(&sock_path);
             libc::exit(code);
         }
+    }
+
+    fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
 
     /// Read/write between the outer terminal and the child's pty until the
