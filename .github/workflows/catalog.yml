@@ -6,6 +6,8 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
+concurrency: catalog-sync
+
 permissions:
   contents: write
   pull-requests: write
@@ -16,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: scrape latest-model.md and patch models.json
         shell: bash
@@ -23,7 +27,7 @@ jobs:
           set -euxo pipefail
           curl -fsSL https://docs.z.ai/devpack/latest-model.md -o /tmp/latest-model.md
           python3 - <<'PY'
-          import json, re, sys
+          import json, re
 
           doc = open("/tmp/latest-model.md", encoding="utf-8").read()
           # ids end in an alphanumeric so trailing sentence punctuation is never captured
@@ -67,19 +71,21 @@ jobs:
                   p["models"].append(dict(entry))
               added.append(mid)
 
+          if not added:
+              print("no new model ids")
+              raise SystemExit(0)
+
           with open("models.json", "w", encoding="utf-8") as f:
               json.dump(catalog, f, indent=2, ensure_ascii=False)
               f.write("\n")
 
-          if added:
-              print("added: " + ", ".join(added))
-              open("/tmp/added.txt", "w").write("\n".join(added))
-          else:
-              print("no new model ids")
+          print("added: " + ", ".join(added))
+          with open("/tmp/added.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(added))
           PY
 
       - name: open PR when models.json changed
-        if: hashFiles('models.json') != ''
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -87,17 +93,30 @@ jobs:
             echo "models.json unchanged"
             exit 0
           fi
-          branch="catalog-sync-$(date +%Y%m%d)"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add models.json
-          git commit -m "catalog: sync model ids from docs.z.ai
+          branch=catalog-sync
+          ref="refs/heads/$branch"
+          previous=$(git ls-remote origin "$ref" | cut -f1)
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags origin "$ref"
+            previous=$(git rev-parse FETCH_HEAD)
+          fi
 
-          Automated weekly sync; adds new model ids with family-default sizes
-          and \"source\": \"docs\". Removals are never automated."
-          git push origin "$branch"
-          body="Automated catalog sync. $(cat /tmp/added.txt 2>/dev/null || echo 'models.json updated')"
-          gh pr create --base main --head "$branch" \
-            --title "catalog: sync models from docs.z.ai" \
-            --body "$body"
+          if [[ -z "$previous" ]] || ! git diff --quiet "$previous" --; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add models.json
+            git commit -m "catalog: sync model ids from docs.z.ai"
+            git push --force-with-lease="$ref:$previous" origin "HEAD:$ref"
+          fi
+
+          body=$(printf 'Automated catalog sync. Model IDs added:\n\n%s\n' "$(sed 's/^/- /' /tmp/added.txt)")
+          pr=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f "head=$GITHUB_REPOSITORY_OWNER:$branch" -f base=main -f state=open \
+            --jq '.[0].number // empty')
+          if [[ -n "$pr" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$pr" -f body="$body" --silent
+          else
+            gh pr create --base main --head "$branch" \
+              --title "catalog: sync models from docs.z.ai" \
+              --body "$body"
+          fi
