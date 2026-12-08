@@ -13,11 +13,7 @@ pub fn os_name() -> &'static str {
 
 /// arch name used by the installer/self-update (`x86_64`, `aarch64`, ...)
 pub fn arch_name() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "x86_64",
-        "aarch64" => "aarch64",
-        other => other,
-    }
+    std::env::consts::ARCH
 }
 
 /// `~/.config/glm` (respects XDG_CONFIG_HOME).
