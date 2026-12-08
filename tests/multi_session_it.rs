@@ -5,12 +5,13 @@
 
 mod common;
 
-use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::io::RawFd;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// A stub claude that echoes one line of input and stays alive for a while.
@@ -63,8 +64,12 @@ fn stub_claude_raw(bin_dir: &Path) {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Spawn glm on a fresh pty; returns (master fd, glm pid).
-fn spawn_glm(env: &Env, args: &[&str]) -> (RawFd, libc::pid_t) {
+/// Spawn glm on a fresh pty; returns the master and relay process.
+fn spawn_glm(env: &Env, args: &[&str]) -> (OwnedFd, Child) {
+    // openpty does not set CLOEXEC. Keep another test from spawning a child
+    // until both descriptors are marked, so closing the master hangs up.
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = SPAWN_LOCK.lock().unwrap();
     unsafe {
         let mut master: RawFd = -1;
         let mut slave: RawFd = -1;
@@ -78,7 +83,22 @@ fn spawn_glm(env: &Env, args: &[&str]) -> (RawFd, libc::pid_t) {
             ),
             0
         );
-        let mut cmd = std::process::Command::new(common::glm_bin());
+        let master = OwnedFd::from_raw_fd(master);
+        let slave = OwnedFd::from_raw_fd(slave);
+        for fd in [&master, &slave] {
+            assert_eq!(
+                libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC),
+                0
+            );
+        }
+        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL, 0);
+        assert!(flags >= 0);
+        assert_eq!(
+            libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+            0
+        );
+
+        let mut cmd = Command::new(common::glm_bin());
         cmd.args(args)
             .env("XDG_CONFIG_HOME", &env.xdg)
             .env("CLAUDE_CONFIG_DIR", env.xdg.join("claude"))
@@ -87,27 +107,30 @@ fn spawn_glm(env: &Env, args: &[&str]) -> (RawFd, libc::pid_t) {
                 format!("{}:/usr/bin:/bin", env.xdg.join("bin").display()),
             )
             .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("GLM_API_KEY");
-        let pid = libc::fork();
-        assert!(pid >= 0, "fork failed");
-        if pid == 0 {
-            libc::setsid();
-            libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
-            libc::dup2(slave, libc::STDIN_FILENO);
-            libc::dup2(slave, libc::STDOUT_FILENO);
-            libc::dup2(slave, libc::STDERR_FILENO);
-            if slave > 2 {
-                libc::close(slave);
-            }
-            libc::close(master);
-            let err = cmd.exec();
-            eprintln!("exec failed: {err}");
-            libc::exit(126);
+            .env_remove("GLM_API_KEY")
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .pre_exec(|| {
+                if libc::setsid() < 0
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        (master, cmd.spawn().expect("spawn glm on PTY"))
+    }
+}
+
+fn wait_for_exit(child: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for glm") {
+            return status;
         }
-        libc::close(slave);
-        let flags = libc::fcntl(master, libc::F_GETFL, 0);
-        libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        (master, pid)
+        assert!(Instant::now() < deadline, "glm {} did not exit", child.id());
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -128,6 +151,14 @@ fn drain_fd(fd: RawFd, secs: u64) -> Vec<u8> {
             }
             let mut buf = [0u8; 8192];
             let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+            if n < 0
+                && matches!(
+                    io::Error::last_os_error().kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                )
+            {
+                continue;
+            }
             if n <= 0 {
                 break;
             }
@@ -154,12 +185,12 @@ fn read_entry(env: &Env) -> (u32, u32) {
 #[test]
 fn attach_and_kill_flow() {
     let env = setup("multi");
-    let (master, glm_pid) = spawn_glm(&env, &["--resume", "x"]);
+    let (master, mut glm) = spawn_glm(&env, &["--resume", "x"]);
 
     // Let the relay start and register itself.
     std::thread::sleep(Duration::from_millis(800));
     let (entry_pid, _) = read_entry(&env);
-    assert_eq!(entry_pid, glm_pid as u32, "registry records the relay pid");
+    assert_eq!(entry_pid, glm.id(), "registry records the relay pid");
 
     // Attach through the unix socket like `glm attach` does: winsize
     // preamble first, then keystrokes.
@@ -185,10 +216,8 @@ fn attach_and_kill_flow() {
 
     // Simulate the terminal closing: our master disappears; the relay must
     // keep the agent alive and mark the session backgrounded.
-    unsafe {
-        libc::close(master);
-        libc::kill(glm_pid, libc::SIGHUP);
-    }
+    drop(master);
+    assert_eq!(unsafe { libc::kill(glm.id() as _, libc::SIGHUP) }, 0);
     // The transition is fast but not instantaneous; poll for it.
     let mut out;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -210,12 +239,7 @@ fn attach_and_kill_flow() {
     assert!(out.contains("killed session"), "{out}");
     assert!(out.contains(&entry_pid.to_string()), "{out}");
 
-    let mut status: libc::c_int = 0;
-    unsafe {
-        libc::waitpid(glm_pid, &mut status, 0);
-    }
-    let exited = libc::WIFEXITED(status) || libc::WIFSIGNALED(status);
-    assert!(exited, "relay must exit after its agent is killed");
+    wait_for_exit(&mut glm);
 
     // Registry is clean again.
     let (out, _err, _code) = common::run_glm(&["sessions"], &env.xdg, &[]);
@@ -229,18 +253,24 @@ fn ctrl_c_backgrounds_instead_of_killing() {
     // SIGINT and kill it. Claude Code sets raw mode and takes ^C as a byte,
     // so emulate that before driving the double press.
     stub_claude_raw(&env.xdg.join("bin"));
-    let (master, glm_pid) = spawn_glm(&env, &["--resume", "x"]);
+    let (master, mut glm) = spawn_glm(&env, &["--resume", "x"]);
     std::thread::sleep(Duration::from_millis(800));
 
     // The user presses Ctrl-C twice (Claude Code's exit gesture): under
     // keep-alive the double press must hand the terminal back and keep the
     // agent running. A single press is only forwarded to the agent.
     unsafe {
-        libc::write(master, b"\x03".as_ptr().cast(), 1);
+        assert_eq!(
+            libc::write(master.as_raw_fd(), b"\x03".as_ptr().cast(), 1),
+            1
+        );
         std::thread::sleep(Duration::from_millis(150));
-        libc::write(master, b"\x03".as_ptr().cast(), 1);
+        assert_eq!(
+            libc::write(master.as_raw_fd(), b"\x03".as_ptr().cast(), 1),
+            1
+        );
     }
-    let out = drain_fd(master, 3);
+    let out = drain_fd(master.as_raw_fd(), 3);
     assert!(
         contains(&out, b"session backgrounded"),
         "expected background message, got {out:?}"
@@ -257,18 +287,14 @@ fn ctrl_c_backgrounds_instead_of_killing() {
     );
     // The shell must actually get control back: the relay's PARENT process
     // exits right after the message (the orphan child keeps the agent).
-    let mut wstatus: libc::c_int = 0;
-    let reaped = unsafe { libc::waitpid(glm_pid, &mut wstatus, libc::WNOHANG) };
-    assert_eq!(
-        reaped, glm_pid,
-        "relay parent must exit so the shell resumes"
-    );
+    let status = wait_for_exit(&mut glm);
+    assert!(status.success(), "relay parent's exit status: {status}");
 
     // The agent is still alive and the session is marked bg.
     let (sessions, _e, code) = common::run_glm(&["sessions"], &env.xdg, &[]);
     assert_eq!(code, 0);
     assert!(sessions.contains("bg"), "{sessions}");
-    assert!(sessions.contains(&glm_pid.to_string()), "{sessions}");
+    assert!(sessions.contains(&glm.id().to_string()), "{sessions}");
 
     // Attach and talk to the still-running agent through the socket.
     let (entry_pid, _) = read_entry(&env);

@@ -556,22 +556,6 @@ mod imp {
                 backgrounded = true;
                 stdin_open = false;
                 foreground_gone = true;
-                let _ = set_terminal_mode(&outer);
-                // Hand a clean terminal to the shell: mouse/paste/focus
-                // modes off, out of the alt screen, and any queued
-                // mouse-event bytes flushed before the shell reads them.
-                let _ = write_all_fd(libc::STDOUT_FILENO, TUI_MODES_DISABLE);
-                let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-                let msg = if listener.is_some() {
-                    format!(
-                        "glm: session backgrounded (pid {glm_pid}) - `glm attach` to resume, `glm kill` to stop\n"
-                    )
-                } else {
-                    format!(
-                        "glm: session backgrounded (pid {glm_pid}) - attach socket unavailable, `glm kill` to stop\n"
-                    )
-                };
-                let _ = write_all_fd(libc::STDOUT_FILENO, msg.as_bytes());
                 mark_backgrounded(glm_pid);
 
                 // When the terminal is still alive (Ctrl-C), the shell is
@@ -579,6 +563,21 @@ mod imp {
                 // shell gets its prompt back, while the orphan child keeps
                 // the agent, the tail buffer, and the attach socket.
                 if terminal_was_alive {
+                    // Restore the shell's terminal before handing it back.
+                    let _ = set_terminal_mode(&outer);
+                    let _ = write_all_fd(libc::STDOUT_FILENO, TUI_MODES_DISABLE);
+                    let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+                    let msg = if listener.is_some() {
+                        format!(
+                            "glm: session backgrounded (pid {glm_pid}) - `glm attach` to resume, `glm kill` to stop\n"
+                        )
+                    } else {
+                        format!(
+                            "glm: session backgrounded (pid {glm_pid}) - attach socket unavailable, `glm kill` to stop\n"
+                        )
+                    };
+                    let _ = write_all_fd(libc::STDOUT_FILENO, msg.as_bytes());
+
                     let cpid = libc::fork();
                     if cpid < 0 {
                         // Fork failed: keep running in place (old behavior).
@@ -928,6 +927,9 @@ mod imp {
                     continue;
                 }
                 return Err(errno);
+            }
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
             }
             data = &data[n as usize..];
         }
