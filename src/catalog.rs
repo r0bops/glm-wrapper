@@ -168,11 +168,13 @@ pub fn is_known_model(id: &str) -> bool {
     find_model(&catalog(), &api_model_id(id)).is_some()
 }
 
-/// Models whose thinking is always on and cannot be disabled (GLM-5.3
-/// generation, per docs.z.ai). Every side call through them pays thinking
-/// tokens, which makes them a poor ANTHROPIC_SMALL_FAST_MODEL choice.
+/// Models whose thinking is always on, per docs.z.ai. Every side call
+/// through them pays thinking tokens.
 pub fn thinking_always_on(id: &str) -> bool {
-    matches!(api_model_id(id).as_str(), "glm-5.3" | "glm-5.3-flash")
+    matches!(
+        api_model_id(id).as_str(),
+        "glm-5.4" | "glm-5.3" | "glm-5.3-flash"
+    )
 }
 
 /// Documented reasoning-effort levels (docs.z.ai): GLM-5.2 and newer accept
@@ -302,6 +304,11 @@ mod tests {
     #[test]
     fn bundled_entries_have_expected_shapes() {
         let c = catalog();
+        let m = find_model(&c, "glm-5.4").unwrap();
+        assert_eq!(m.context_window, 1_000_000);
+        assert_eq!(m.max_output_tokens, 128_000);
+        assert!(m.modalities.contains(&"image".to_string()));
+        assert!(m.reasoning);
         let m = find_model(&c, "glm-4.6v-flash").unwrap();
         assert_eq!(m.context_window, 131_072);
         assert_eq!(m.max_output_tokens, 32_768);
@@ -322,7 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn thinking_always_on_flags_5_3_generation() {
+    fn thinking_always_on_flags_documented_models() {
+        assert!(thinking_always_on("glm-5.4[1m]"));
         assert!(thinking_always_on("glm-5.3"));
         assert!(thinking_always_on("glm-5.3-flash"));
         assert!(!thinking_always_on("glm-4.7-flash"));

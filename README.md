@@ -124,9 +124,8 @@ Every key also works as `GLM_<KEY>` in the environment (e.g. `GLM_MODEL`,
   your configured effort isn't documented for your model.
 - The `/model` picker shows only GLM rows from the bundled catalog with
   context/effort/vision descriptions; the built-in Anthropic lineup is hidden.
-- `glm-5.3` and `glm-5.3-flash` have thinking permanently on (docs.z.ai), so
-  the wrapper keeps them off the side-call slot by default; `glm doctor`
-  flags a `small_model` that always thinks.
+- `glm-5.4`, `glm-5.3`, and `glm-5.3-flash` always use thinking. `glm doctor`
+  flags these models when configured as `small_model` for side calls.
 
 ## Multiple sessions and keep-alive
 

@@ -223,9 +223,7 @@ pub fn run(ctx: &DoctorContext) -> Vec<Check> {
         ));
     }
     if crate::catalog::is_known_model(&ctx.small_model) {
-        // glm-5.3 generation has thinking permanently on: fine as a main
-        // model, wasteful for the side calls Claude Code routes through
-        // ANTHROPIC_SMALL_FAST_MODEL.
+        // Always-on thinking also consumes thinking tokens for side calls.
         if crate::catalog::thinking_always_on(&ctx.small_model) {
             checks.push(Check::warn(
                 "small_model",
@@ -279,8 +277,7 @@ pub fn run(ctx: &DoctorContext) -> Vec<Check> {
         }
     }
 
-    // 5c. thinking_budget = 0 disables thinking, which the glm-5.3
-    // generation cannot do (thinking.type only supports "enabled").
+    // 5c. Warn when a zero thinking budget is incompatible with the model.
     if ctx.cfg.thinking_budget == Some(0) && crate::catalog::thinking_always_on(&ctx.model) {
         checks.push(Check::warn(
             "thinking_budget",

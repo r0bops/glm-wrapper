@@ -14,6 +14,7 @@
       "models": [
         { "id": "glm-5.3", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.3-flash", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
+        { "id": "glm-5.4", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
         { "id": "glm-5.1", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.1-highspeed", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
@@ -47,6 +48,7 @@
       "models": [
         { "id": "glm-5.3", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.3-flash", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
+        { "id": "glm-5.4", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
         { "id": "glm-5.1", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.1-highspeed", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
@@ -80,6 +82,7 @@
       "models": [
         { "id": "glm-5.3", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.3-flash", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
+        { "id": "glm-5.4", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
         { "id": "glm-5.1", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.1-highspeed", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
@@ -113,6 +116,7 @@
       "models": [
         { "id": "glm-5.3", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.3-flash", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
+        { "id": "glm-5.4", "kinds": ["anthropic"], "contextWindow": 1000000, "maxOutputTokens": 128000, "modalities": ["text", "image"], "reasoning": true },
         { "id": "glm-5.1", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5.1-highspeed", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
         { "id": "glm-5", "kinds": ["anthropic"], "contextWindow": 200000, "maxOutputTokens": 64000, "modalities": ["text"], "reasoning": true },
