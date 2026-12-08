@@ -374,7 +374,7 @@ mod imp {
             // Raw the outer terminal for the duration of the relay.
             let mut raw = outer;
             libc::cfmakeraw(&mut raw);
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &raw);
+            let _ = set_terminal_mode(&raw);
 
             let code = relay_loop(
                 pid,
@@ -386,7 +386,7 @@ mod imp {
                 outer,
             );
 
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &outer);
+            let _ = set_terminal_mode(&outer);
             libc::close(master);
             registry::remove(glm_pid);
             let _ = std::fs::remove_file(&sock_path);
@@ -402,6 +402,20 @@ mod imp {
             }
         }
         Ok(())
+    }
+
+    fn set_terminal_mode(mode: &libc::termios) -> io::Result<()> {
+        loop {
+            // A PTY master may wait for the relay while output is queued.
+            // Apply the mode without waiting for the master to drain it.
+            if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, mode) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
     }
 
     /// Read/write between the outer terminal and the child's pty until the
@@ -542,7 +556,7 @@ mod imp {
                 backgrounded = true;
                 stdin_open = false;
                 foreground_gone = true;
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &outer);
+                let _ = set_terminal_mode(&outer);
                 // Hand a clean terminal to the shell: mouse/paste/focus
                 // modes off, out of the alt screen, and any queued
                 // mouse-event bytes flushed before the shell reads them.
@@ -952,7 +966,7 @@ mod imp {
             }
             let mut raw = outer;
             libc::cfmakeraw(&mut raw);
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &raw);
+            set_terminal_mode(&raw).context("set attach terminal raw mode")?;
         }
 
         // The still-running TUI expects its modes to be active; it will not
@@ -1037,7 +1051,7 @@ mod imp {
         let _ = write_all_fd(libc::STDOUT_FILENO, TUI_MODES_DISABLE);
         unsafe {
             let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &outer);
+            let _ = set_terminal_mode(&outer);
         }
         let _ = term.flush();
         match exit_code {

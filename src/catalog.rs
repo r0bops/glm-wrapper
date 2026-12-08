@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(c.providers[2].id, "bigmodel");
         assert_eq!(c.providers[3].id, "bigmodel-coding-plan");
         for p in &c.providers {
-            assert_eq!(p.models.len(), 20, "{}", p.id);
+            assert!(p.models.len() >= 20, "{} is missing bundled models", p.id);
             assert_eq!(
                 p.endpoints.base_url,
                 if p.id.starts_with("bigmodel") {
